@@ -77,6 +77,7 @@ The latest results are in [evaluation/REPORT.md](evaluation/REPORT.md).
 
 ## Known limits
 
-- Small local models miss changes and sometimes report ones that are not there.
+- `qwen3-vl:2b` tends to report a difference even when there is none. In the evaluation it raised a false alarm on all 5 matching pairs it was shown. The unchanged-frame check normally removes 4 of those before the model sees them, but real footage is less tidy, so expect to dismiss some findings.
+- The model reports one difference per frame pair. A second change in the same frame can be missed, and suggested fixes can be wrong.
 - Sync offsets are entered by hand. Moving-camera shots are hard to compare.
 - Phone clips with a variable frame rate can drift slightly out of sync. Convert them to a constant frame rate first.
