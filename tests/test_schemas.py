@@ -95,3 +95,10 @@ def test_boxes(value, expected, warned):
     box, warning = normalize_box(value)
     assert box == expected
     assert bool(warning) is warned
+
+
+def test_reply_length_is_bounded():
+    fields = response_schema()["properties"]
+    assert all("maxLength" in fields[name] for name in ("description", "category", "recommended_fix"))
+    box = next(option for option in fields["box_2d"]["anyOf"] if option["type"] == "array")
+    assert (box["minItems"], box["maxItems"]) == (4, 4)

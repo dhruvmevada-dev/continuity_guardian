@@ -154,6 +154,7 @@ class OllamaComparer:
         try:
             return parse_model_response(reply, focus, self._x_first, pixel_size)
         except ModelResponseError as exc:
+            logger.warning("Unusable reply (%d characters), ending: %r", len(reply), reply[-200:])
             raise InferenceError(str(exc)) from exc
 
     def _chat(self, prompt: str, images: list[bytes], schema: dict) -> str:

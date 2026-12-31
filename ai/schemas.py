@@ -43,17 +43,23 @@ class ModelOutput(BaseModel):
     """JSON schema sent to Ollama.
 
     Field order is deliberate. Models generate fields in order, so describing the difference
-    first makes the later has_error verdict depend on what was observed.
+    first makes the later has_error verdict depend on what was observed. The length limits stop a
+    small model from rambling until its reply is cut off and unusable.
     """
 
-    description: str = Field(description="What differs between Image 1 and Image 2, in one or two sentences.")
+    description: str = Field(max_length=300, description="What differs between Image 1 and Image 2, in one or two sentences.")
     has_error: bool = Field(description="True if the difference is a visible continuity error.")
     category: str = Field(
+        max_length=MAX_LABEL_LENGTH,
         description="What kind of thing changed, in one to three words, such as Prop, Hair or Car door."
     )
     severity: _SeverityOut
-    recommended_fix: str = Field(description="One practical action for the script supervisor or editor.")
+    recommended_fix: str = Field(
+        max_length=200, description="One practical action for the script supervisor or editor."
+    )
     box_2d: list[int] | None = Field(
+        min_length=4,
+        max_length=4,
         description="Box around the change in Image 2 on a 0-1000 scale, or null."
     )
 
