@@ -39,3 +39,7 @@ temp/
 
 # Test caches
 .pytest_cache/
+
+# Footage stays local
+/sample_clips/*
+!/sample_clips/.gitkeep
