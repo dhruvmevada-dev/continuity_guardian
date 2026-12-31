@@ -7,17 +7,9 @@ import math
 import re
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any
+from typing import Any, Iterable, Sequence
 
 from pydantic import BaseModel, Field
-
-
-class Category(str, Enum):
-    PROP = "Prop"
-    WARDROBE = "Wardrobe"
-    POSTURE = "Posture"
-    LIGHTING = "Lighting"
-    OTHER = "Other"
 
 
 class Severity(str, Enum):
@@ -25,21 +17,20 @@ class Severity(str, Enum):
     MINOR = "Minor"
 
 
-CATEGORIES = [c.value for c in Category]
-SELECTABLE_CATEGORIES = [c.value for c in Category if c is not Category.OTHER]
+OTHER = "Other"
+COMMON_FOCUS = ("Props", "Wardrobe", "Hair and makeup", "Posture", "Lighting", "Background")
+MAX_LABEL_LENGTH = 30
+
+# Labels that say nothing about what changed.
+_EMPTY_LABELS = {
+    "", "none", "null", "n/a", "other", "error", "issue", "change", "difference", "continuity",
+    "continuity error", "continuity issue", "continuity mistake",
+}  # fmt: skip
 SEVERITIES = [s.value for s in Severity]
 
 
 class ModelResponseError(ValueError):
     """The model replied, but the reply cannot be used."""
-
-
-class _CategoryOut(str, Enum):
-    PROP = "Prop"
-    WARDROBE = "Wardrobe"
-    POSTURE = "Posture"
-    LIGHTING = "Lighting"
-    NONE = "None"
 
 
 class _SeverityOut(str, Enum):
@@ -57,12 +48,41 @@ class ModelOutput(BaseModel):
 
     description: str = Field(description="What differs between Image 1 and Image 2, in one or two sentences.")
     has_error: bool = Field(description="True if the difference is a visible continuity error.")
-    category: _CategoryOut
+    category: str = Field(
+        description="What kind of thing changed, in one to three words, such as Prop, Hair or Car door."
+    )
     severity: _SeverityOut
     recommended_fix: str = Field(description="One practical action for the script supervisor or editor.")
     box_2d: list[int] | None = Field(
         description="Box around the change in Image 2 on a 0-1000 scale, or null."
     )
+
+
+def response_schema(focus: Sequence[str] = ()) -> dict:
+    """JSON schema for a reply. With a focus, the category must be one of those labels."""
+    schema = ModelOutput.model_json_schema()
+    if focus:
+        schema["properties"]["category"] = {"type": "string", "enum": [*focus, OTHER, "None"]}
+    return schema
+
+
+def clean_label(value: Any) -> str:
+    """Tidy a free-text label. Returns an empty string when it carries no meaning."""
+    text = re.sub(r"[\s_]+", " ", str(value or "")).strip(" .,:;\"'")
+    if text.lower() in _EMPTY_LABELS:
+        return ""
+    if len(text) > MAX_LABEL_LENGTH:
+        text = text[:MAX_LABEL_LENGTH].rsplit(" ", 1)[0]
+    return text[:1].upper() + text[1:]
+
+
+def clean_labels(values: Iterable[Any]) -> list[str]:
+    """Clean labels, dropping blanks and repeats that differ only in case."""
+    labels: dict[str, str] = {}
+    for value in values:
+        if label := clean_label(value):
+            labels.setdefault(label.lower(), label)
+    return list(labels.values())
 
 
 @dataclass
@@ -76,13 +96,18 @@ class ContinuityIssue:
     warnings: list[str] = field(default_factory=list)
 
 
-def _match(value: Any, options: list[str]) -> str | None:
+def _match(value: Any, options: Sequence[str]) -> str | None:
     text = str(value or "").strip().lower()
     return next((option for option in options if option.lower() == text), None)
 
 
-def normalize_box(value: Any, x_first: bool = False) -> tuple[list[int] | None, str | None]:
-    """Return a valid ``[ymin, xmin, ymax, xmax]`` box, or None with the reason it was dropped or adjusted."""
+def normalize_box(
+    value: Any, x_first: bool = False, pixel_size: tuple[int, int] | None = None
+) -> tuple[list[int] | None, str | None]:
+    """Return a valid ``[ymin, xmin, ymax, xmax]`` box, or None with the reason it was dropped or adjusted.
+
+    ``pixel_size`` is the image (width, height) when the model answers in pixels.
+    """
     if value in (None, []):
         return None, None
     if not isinstance(value, (list, tuple)) or len(value) != 4:
@@ -91,6 +116,9 @@ def normalize_box(value: Any, x_first: bool = False) -> tuple[list[int] | None, 
         return None, "The highlighted region was dropped: its coordinates were not numbers."
     if x_first:
         value = [value[1], value[0], value[3], value[2]]
+    if pixel_size:
+        width, height = pixel_size
+        value = [value[0] * 1000 / height, value[1] * 1000 / width, value[2] * 1000 / height, value[3] * 1000 / width]
     box = [min(1000, max(0, round(v))) for v in value]
     ymin, xmin, ymax, xmax = box
     if ymax <= ymin or xmax <= xmin:
@@ -100,7 +128,12 @@ def normalize_box(value: Any, x_first: bool = False) -> tuple[list[int] | None, 
     return box, None
 
 
-def parse_model_response(raw: str, x_first: bool = False) -> ContinuityIssue:
+def parse_model_response(
+    raw: str,
+    focus: Sequence[str] = (),
+    x_first: bool = False,
+    pixel_size: tuple[int, int] | None = None,
+) -> ContinuityIssue:
     """Parse a reply, normalising small deviations and recording each one as a warning."""
     text = re.sub(r"^\s*```(?:json)?|```\s*$", "", raw or "").strip()
     if not text:
@@ -119,15 +152,20 @@ def parse_model_response(raw: str, x_first: bool = False) -> ContinuityIssue:
         raise ModelResponseError("The model reported an issue without describing it.")
 
     warnings = []
-    category = _match(data.get("category"), CATEGORIES)
-    if category is None:
-        category = Category.OTHER.value
-        warnings.append(f"Unrecognised category {data.get('category')!r} was recorded as Other.")
+    if focus:
+        category = _match(data.get("category"), [*focus, OTHER])
+        if category == OTHER and OTHER not in focus:
+            return ContinuityIssue(has_error=False)  # A real change, but not one the user asked for.
+    else:
+        category = clean_label(data.get("category"))
+    if not category:
+        category = OTHER
+        warnings.append("The model did not say what kind of change this is.")
     severity = _match(data.get("severity"), SEVERITIES)
     if severity is None:
         severity = Severity.MINOR.value
         warnings.append(f"Unrecognised severity {data.get('severity')!r} was recorded as Minor.")
-    box, box_warning = normalize_box(data.get("box_2d"), x_first)
+    box, box_warning = normalize_box(data.get("box_2d"), x_first, pixel_size)
     if box_warning:
         warnings.append(box_warning)
 

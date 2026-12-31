@@ -87,9 +87,20 @@ def test_unreadable_take_does_not_block_others(clips, tmp_path):
     assert "bad.mp4" in outcome.warnings[0]
 
 
-def test_unselected_category_is_dropped(clips):
-    _, findings = scan(clips, FakeComparer(issue()), categories=("Lighting",))
-    assert findings == []
+def test_same_object_with_another_label_is_grouped(clips):
+    box = [500, 780, 820, 840]
+    replies = (issue(category="Bottle", box=box), issue("Bottle is on the right side", "Prop", box=box))
+    _, findings = scan(clips, FakeComparer(*replies))
+    assert [(f.category, f.occurrences) for f in findings] == [("Bottle", 4)]
+
+
+def test_frames_are_published_for_the_live_view(clips):
+    seen = []
+    analyzer = Analyzer(
+        AnalysisOptions(interval_sec=1.0), FakeComparer(NO_ISSUE), ListSink(), on_frames=lambda *f: seen.append(f)
+    )
+    analyzer.run(ClipInput("r.mp4", clips["reference"]), [ClipInput("m.mp4", clips["moved"])])
+    assert len(seen) == 4
 
 
 @pytest.mark.parametrize("second, expected", [(issue(), "confirmed"), (NO_ISSUE, "not_confirmed")])

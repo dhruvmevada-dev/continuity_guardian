@@ -22,9 +22,21 @@ The app opens at `http://localhost:8501`.
 ## Using it
 
 1. **New analysis:** add the reference and comparison takes. If the action starts later in a comparison take, enter that delay as its sync offset (negative if it starts earlier).
+   **Look for** is optional. Leave it empty to check for any change, type your own items, or choose **Suggest from video** to have the model list things in the reference take that could change.
 2. **Workspace:** follow the scan, then filter the findings and confirm, dismiss or annotate each one. The scan carries on if you change page. If you stop it, the findings so far are kept.
 3. **Reports:** reopen, export or delete past analyses. Exports are CSV and a self-contained HTML report, which you can print to PDF.
 4. **Settings:** choose the Ollama address, default model, image size and timeout.
+
+## Models
+
+| Model | Download | Notes |
+|---|---|---|
+| `qwen3-vl:2b` | 1.9 GB | Default. Suits an 8 GB machine |
+| `gemma3:4b` | 3.3 GB | |
+| `qwen3-vl:4b` | 3.3 GB | |
+| `qwen2.5vl:3b` | 3.2 GB | |
+
+Models that are not installed can be downloaded from the app. Any other Ollama vision model you install is listed too.
 
 ## How it works
 
@@ -43,7 +55,7 @@ flowchart LR
 
 - **Timing:** frames are paired by time, not by position, so takes can differ in length and frame rate. Footage without a matching reference moment is reported as not checked.
 - **Skipping:** a pair is skipped only if no small area of the picture has changed.
-- **Model replies:** unknown categories, unknown severities and invalid boxes are corrected or dropped, and the finding says so.
+- **Model replies:** missing categories, unknown severities and invalid boxes are corrected or dropped, and the finding says so.
 - **Failures:** one failed frame pair does not end the scan. The analysis is marked Incomplete rather than clean.
 
 | Folder | Purpose |

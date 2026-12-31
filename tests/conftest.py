@@ -30,7 +30,7 @@ class FakeComparer:
         self.replies = list(replies)
         self.calls = 0
 
-    def compare(self, reference_jpeg, comparison_jpeg, categories):
+    def compare(self, reference_jpeg, comparison_jpeg, focus):
         reply = self.replies[min(self.calls, len(self.replies) - 1)]
         self.calls += 1
         if isinstance(reply, Exception):

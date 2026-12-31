@@ -5,8 +5,7 @@ from __future__ import annotations
 import streamlit as st
 from PIL import Image
 
-from ai.schemas import CATEGORIES, SEVERITIES
-from core.analyzer import STAGES
+from ai.schemas import SEVERITIES
 from core.annotator import annotate
 from core.video_loader import format_timestamp
 from reporting.common import STATUS_LABELS, coverage_text, finding_time
@@ -20,6 +19,7 @@ from ui.components import (
     local_time,
     page_header,
 )
+from ui.scan_view import found_html, frames_html, progress_html, stages_html, stats_html
 from ui.state import PAGE_NEW, current_analysis, jobs, repository
 
 REVIEW_ICONS = {
@@ -35,28 +35,39 @@ def show_progress(analysis_id: str) -> None:
     job = jobs().get(analysis_id)
     if job is None:
         st.rerun()  # The scan has ended: redraw the whole page with its results.
+    findings = repository().list_findings(analysis_id)
+    remaining = job.remaining_sec
+    if remaining is None:
+        time_left = "Estimating"
+    elif remaining < 5:
+        time_left = "Almost done"
+    else:
+        time_left = f"About {format_duration(max(5, round(remaining / 5) * 5))}"
+
     with st.container(border=True):
-        steps = st.columns(len(STAGES))
-        for index, (column, stage) in enumerate(zip(steps, STAGES)):
-            if index < job.stage:
-                column.markdown(f":green[:material/check_circle:] {stage}")
-            elif index == job.stage:
-                column.markdown(f":blue[:material/pending:] **{stage}**")
-            else:
-                column.markdown(f":gray[:material/radio_button_unchecked: {stage}]")
-        st.progress(job.done / job.total if job.total else 0.0)
+        st.html(stages_html(job.stage))
+        st.html(frames_html(job.preview, job.message))
+        st.html(progress_html(job.done, job.total))
         info, action = st.columns([4, 1], vertical_alignment="center")
-        text = escape_markdown(job.message)
-        if job.total:
-            text += f"  ·  {job.done} of {job.total} pairs"
-        found = len(repository().list_findings(analysis_id))
-        text += f"  ·  {found} issue{'s' if found != 1 else ''} so far"
-        info.caption(f"{text}  ·  {format_duration(job.elapsed_sec)}")
+        info.html(
+            stats_html(
+                [
+                    ("Frame pairs checked", f"{job.done} of {job.total}" if job.total else "–"),
+                    ("Issues so far", str(len(findings))),
+                    ("Elapsed", format_duration(job.elapsed_sec)),
+                    ("Time left", time_left),
+                ]
+            )
+        )
         if job.cancel_event.is_set():
             action.caption("Stopping after this pair")
         elif action.button("Stop scan", icon=":material/stop_circle:", width="stretch"):
             jobs().cancel(analysis_id)
             st.rerun(scope="fragment")
+    if findings:
+        with st.container(border=True):
+            st.markdown("**Latest findings**")
+            st.html(found_html(findings))
     st.caption("You can leave this page. The scan keeps running while the app is open.")
 
 
@@ -79,7 +90,7 @@ def filter_findings(findings: list[FindingRecord], analysis_id: str) -> list[Fin
     clips = list(dict.fromkeys(f.clip_name for f in findings))
     fields = (
         ("Severity", "severity", [s for s in SEVERITIES if any(f.severity == s for f in findings)]),
-        ("Category", "category", [c for c in CATEGORIES if any(f.category == c for f in findings)]),
+        ("Category", "category", sorted({f.category for f in findings})),
         ("Take", "clip_name", clips),
         ("Review", "review_status", list(REVIEW_STATUSES)),
     )
@@ -118,7 +129,7 @@ def show_list(findings: list[FindingRecord], selected: FindingRecord) -> None:
             summary = f.description if len(f.description) <= 60 else f.description[:59].rstrip() + "…"
             st.button(
                 f"**{format_timestamp(f.comp_sec)}** · :{SEVERITY_BADGE[f.severity]}[{f.severity}] · "
-                f"{f.category}  \n{escape_markdown(summary)}",
+                f"{escape_markdown(f.category)}  \n{escape_markdown(summary)}",
                 key=f"finding_{f.id}",
                 icon=REVIEW_ICONS[f.review_status],
                 type="primary" if f.id == selected.id else "secondary",
@@ -134,7 +145,7 @@ def show_evidence(finding: FindingRecord, findings: list[FindingRecord], referen
     with heading.container(horizontal=True, vertical_alignment="center"):
         st.badge(finding.severity, color=SEVERITY_BADGE[finding.severity])
         st.markdown(
-            f"**{finding.category}** · {escape_markdown(finding.clip_name)} · {escape_markdown(finding_time(finding))}"
+            f"**{escape_markdown(finding.category)}** · {escape_markdown(finding.clip_name)} · {escape_markdown(finding_time(finding))}"
         )
     previous.button(
         "",

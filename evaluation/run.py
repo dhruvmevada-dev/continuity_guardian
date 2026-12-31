@@ -17,13 +17,13 @@ import numpy as np
 import config
 from ai.ollama_client import FatalInferenceError, InferenceError, OllamaComparer
 from ai.prompts import PROMPT_VERSION
-from ai.schemas import SELECTABLE_CATEGORIES
 from core.frame_alignment import align_timestamps
 from core.frame_filter import UNCHANGED_THRESHOLD, peak_tile_difference
 from core.video_loader import VideoReader, encode_jpeg, resize_to_width
 from evaluation.scenes import CASES, write_clip
 
 LEGACY_THRESHOLD = 0.015
+FOCUS = ("Prop", "Wardrobe", "Posture", "Lighting")
 
 
 def legacy_difference(a: np.ndarray, b: np.ndarray) -> float:
@@ -36,6 +36,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     parser.add_argument("--model", help="Ollama model to score, one frame pair per case")
     parser.add_argument("--width", type=int, default=512, help="Image width sent to the model")
+    parser.add_argument(
+        "--focus", action="store_true", help="Name the expected categories instead of looking for anything"
+    )
     parser.add_argument("--output", type=Path, help="Also write the report to this Markdown file")
     args = parser.parse_args()
 
@@ -76,7 +79,7 @@ def main() -> None:
             )
 
     if args.model:
-        lines += _score_model(args.model, args.width, pairs)
+        lines += _score_model(args.model, args.width, pairs, FOCUS if args.focus else ())
     report = "\n".join(lines) + "\n"
     print(report)
     if args.output:
@@ -89,14 +92,15 @@ def _filter_verdict(skipped: bool, expected: str | None) -> str:
     return "skipped" if skipped else "sent (extra work)"
 
 
-def _score_model(model: str, width: int, pairs: dict) -> list[str]:
+def _score_model(model: str, width: int, pairs: dict, focus: tuple[str, ...]) -> list[str]:
     settings = config.load_settings()
     comparer = OllamaComparer(settings.ollama_host, model, settings.timeout_sec, max_retries=0)
     lines = [
         "",
         f"## Model: {model}",
         "",
-        f"One frame pair per case at {width} px, prompt version {PROMPT_VERSION}, filter bypassed.",
+        f"One frame pair per case at {width} px, prompt version {PROMPT_VERSION}, filter bypassed, "
+        f"looking for {', '.join(focus) or 'anything'}.",
         "",
         "| Case | Expected | Reported | Result | Seconds | Description |",
         "|---|---|---|---|---|---|",
@@ -107,7 +111,7 @@ def _score_model(model: str, width: int, pairs: dict) -> list[str]:
         images = [encode_jpeg(resize_to_width(f, width)) for f in pairs[case.name]]
         started = time.perf_counter()
         try:
-            issue = comparer.compare(*images, SELECTABLE_CATEGORIES)
+            issue = comparer.compare(*images, focus)
         except FatalInferenceError as exc:
             raise SystemExit(str(exc)) from exc
         except InferenceError as exc:
@@ -119,8 +123,9 @@ def _score_model(model: str, width: int, pairs: dict) -> list[str]:
         timings.append(elapsed)
         if issue.has_error and case.expected:
             true_pos += 1
-            right_category += issue.category == case.expected
-            result = "found" if issue.category == case.expected else "found, wrong category"
+            matches = issue.category == case.expected
+            right_category += matches
+            result = "found" if matches or not focus else "found, wrong category"
         elif issue.has_error:
             false_pos += 1
             result = "**false positive**"
@@ -143,7 +148,9 @@ def _score_model(model: str, width: int, pairs: dict) -> list[str]:
         "",
         f"- Precision: {ratio(true_pos, true_pos + false_pos)}",
         f"- Recall: {ratio(true_pos, true_pos + false_neg)}",
-        f"- Correct category among found issues: {ratio(right_category, true_pos)}",
+        f"- Correct category among found issues: {ratio(right_category, true_pos)}"
+        if focus
+        else "- Categories are free text in this mode, so they are not scored",
         f"- Failed requests: {failed}",
         f"- Mean seconds per pair: {np.mean(timings):.1f}" if timings else "- No timings",
     ]

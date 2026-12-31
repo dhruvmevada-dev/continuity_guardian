@@ -2,7 +2,13 @@ import json
 
 import pytest
 
-from ai.schemas import ModelResponseError, normalize_box, parse_model_response
+from ai.schemas import (
+    ModelResponseError,
+    clean_labels,
+    normalize_box,
+    parse_model_response,
+    response_schema,
+)
 
 
 def reply(**changes):
@@ -24,18 +30,42 @@ def test_valid_reply():
 
 
 def test_case_and_code_fences_are_accepted():
-    issue = parse_model_response(f"```json\n{reply(category='prop', severity='MINOR')}\n```")
+    issue = parse_model_response(f"```json\n{reply(category='prop', severity='MINOR')}\n```", ["Prop"])
     assert (issue.category, issue.severity, issue.warnings) == ("Prop", "Minor", [])
 
 
 def test_unknown_values_are_normalised_with_warnings():
-    issue = parse_model_response(reply(category="movement", severity="high"))
+    issue = parse_model_response(reply(category="movement", severity="high"), ["Prop"])
     assert (issue.category, issue.severity) == ("Other", "Minor")
     assert len(issue.warnings) == 2
 
 
 def test_x_first_boxes_are_converted():
     assert normalize_box([792, 553, 837, 817], x_first=True) == ([553, 792, 817, 837], None)
+
+
+def test_open_search_accepts_any_label():
+    assert parse_model_response(reply(category="car door.")).category == "Car door"
+    vague = parse_model_response(reply(category="continuity error"))
+    assert vague.category == "Other" and vague.warnings
+
+
+def test_change_outside_the_focus_is_not_reported():
+    assert parse_model_response(reply(category="Other"), ["Hat"]).has_error is False
+
+
+def test_schema_limits_categories_only_with_a_focus():
+    assert "enum" not in response_schema()["properties"]["category"]
+    assert response_schema(["Hat"])["properties"]["category"]["enum"] == ["Hat", "Other", "None"]
+
+
+def test_labels_are_cleaned_and_unique():
+    assert clean_labels([" red mug ", "Red Mug", "", None, "none", "x" * 50]) == ["Red mug", "X" + "x" * 29]
+
+
+def test_pixel_boxes_are_scaled():
+    box, _ = normalize_box([320, 90, 640, 180], x_first=True, pixel_size=(640, 360))
+    assert box == [250, 500, 500, 1000]
 
 
 def test_no_error_ignores_other_fields():

@@ -7,11 +7,13 @@ from typing import Sequence
 
 import streamlit as st
 
+import config
+from ai.ollama_client import InferenceError, OllamaStatus, is_model_installed, pull_model
 from reporting.common import STATUS_LABELS, report_filename
 from reporting.csv_report import build_csv
 from reporting.html_report import build_html
 from storage.repository import AnalysisRecord
-from ui.state import repository
+from ui.state import ollama_status, repository
 
 STATUS_COLORS = {
     "running": "blue",
@@ -108,3 +110,34 @@ def export_buttons(analysis: AnalysisRecord, key: str, align: str = "left") -> N
             help="Opens in any browser. Print it to save a PDF.",
             key=f"{key}_html",
         )
+
+
+def model_options(status: OllamaStatus, preferred: str) -> list[str]:
+    """Installed models first, then the suggested ones that can be downloaded."""
+    missing = [m for m in config.SUGGESTED_MODELS if not is_model_installed(m, status)]
+    return list(dict.fromkeys([*status.vision_models, preferred, *missing]))
+
+
+def model_label(model: str, status: OllamaStatus) -> str:
+    return model if is_model_installed(model, status) else f"{model} (not installed)"
+
+
+def model_download(model: str, host: str, status: OllamaStatus) -> None:
+    """Offer to download the chosen model when it is missing."""
+    if not status.connected or is_model_installed(model, status):
+        return
+    size = config.SUGGESTED_MODELS.get(model)
+    label = f"Download {model}" + (f" (about {size})" if size else "")
+    if not st.button(label, icon=":material/download:", key="download_model"):
+        return
+    bar = st.progress(0.0, "Starting download. Stay on this page until it finishes.")
+    try:
+        for fraction, message in pull_model(host, model):
+            text = "Downloading" if message.startswith("pulling") else message.capitalize()
+            bar.progress(min(1.0, fraction), f"{text} · {fraction:.0%}. Stay on this page until it finishes.")
+    except InferenceError as exc:
+        bar.empty()
+        st.error(escape_markdown(str(exc)))
+        return
+    ollama_status.clear()
+    st.rerun()

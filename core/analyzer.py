@@ -15,7 +15,7 @@ from ai.ollama_client import FatalInferenceError, InferenceError
 from ai.schemas import ContinuityIssue
 from core.frame_alignment import Alignment, FramePair, align_timestamps
 from core.frame_filter import is_unchanged
-from core.grouping import is_same_issue
+from core.grouping import is_same_issue, is_similar
 from core.video_loader import (
     VideoReader,
     VideoValidationError,
@@ -43,7 +43,8 @@ class ClipInput:
 class AnalysisOptions:
     interval_sec: float = 2.0
     max_width: int = 720
-    categories: tuple[str, ...] = ("Prop", "Wardrobe", "Posture", "Lighting")
+    categories: tuple[str, ...] = ()
+    """What to look for. Empty means anything."""
     skip_unchanged: bool = True
     verify_nearby: bool = False
 
@@ -85,7 +86,7 @@ class Outcome:
 
 class Comparer(Protocol):
     def compare(
-        self, reference_jpeg: bytes, comparison_jpeg: bytes, categories: Sequence[str]
+        self, reference_jpeg: bytes, comparison_jpeg: bytes, focus: Sequence[str]
     ) -> ContinuityIssue: ...
 
 
@@ -109,12 +110,14 @@ class Analyzer:
         sink: FindingSink,
         on_progress: ProgressCallback = lambda *_: None,
         is_cancelled: Callable[[], bool] = lambda: False,
+        on_frames: Callable[[np.ndarray, np.ndarray], None] = lambda *_: None,
     ):
         self.options = options
         self.comparer = comparer
         self.sink = sink
         self.on_progress = on_progress
         self.is_cancelled = is_cancelled
+        self.on_frames = on_frames
         self.outcome = Outcome()
         self._consecutive_failures = 0
 
@@ -192,6 +195,7 @@ class Analyzer:
             self._warn(f"{source}: the frame for {format_timestamp(pair.comp_sec)} could not be read.")
             return
 
+        self.on_frames(ref_frame, comp_frame)
         with _timer(stats, "filter_sec"):
             unchanged = self.options.skip_unchanged and is_unchanged(ref_frame, comp_frame)
         if unchanged:
@@ -218,9 +222,6 @@ class Analyzer:
 
         if not issue.has_error:
             return
-        if issue.category not in self.options.categories and issue.category != "Other":
-            logger.info("Ignored a %s finding: category not selected.", issue.category)
-            return
 
         finding = Finding(
             clip_name=clip.name,
@@ -246,7 +247,7 @@ class Analyzer:
                 return
 
         if self.options.verify_nearby:
-            finding.nearby_check = self._check_nearby(ref_reader, reader, pair, issue.category)
+            finding.nearby_check = self._check_nearby(ref_reader, reader, pair, issue)
         clip_findings.append(finding)
         self.sink.add(finding, ref_frame, comp_frame)
 
@@ -258,7 +259,7 @@ class Analyzer:
             return self.comparer.compare(ref_jpeg, comp_jpeg, self.options.categories)
 
     def _check_nearby(
-        self, ref_reader: VideoReader, reader: VideoReader, pair: FramePair, category: str
+        self, ref_reader: VideoReader, reader: VideoReader, pair: FramePair, first: ContinuityIssue
     ) -> str:
         """Ask again about a moment close by. A real issue should normally still be there."""
         step = min(0.5, self.options.interval_sec / 2)
@@ -268,12 +269,12 @@ class Analyzer:
             if ref_frame is None or comp_frame is None:
                 continue
             try:
-                issue = self._compare(ref_frame, comp_frame)
+                second = self._compare(ref_frame, comp_frame)
             except InferenceError as exc:
                 # The finding is already in hand; the main loop will meet any lasting fault.
                 logger.warning("Nearby check failed: %s", exc)
                 return ""
-            return "confirmed" if issue.has_error and issue.category == category else "not_confirmed"
+            return "confirmed" if second.has_error and is_similar(first, second) else "not_confirmed"
         return ""
 
     def _report_coverage(self, clip: ClipInput, alignment: Alignment) -> None:

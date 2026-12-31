@@ -1,5 +1,6 @@
 """Runs the real pages headlessly, without a browser or Ollama."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -91,3 +92,25 @@ def test_settings_are_saved_and_validated():
     app.text_input[0].input("http://127.0.0.1:11434")
     next(b for b in app.button if b.label == "Save settings").click().run()
     assert config.load_settings().ollama_host == "http://127.0.0.1:11434"
+
+
+def test_all_suggested_models_are_offered():
+    app = page("views/new_analysis.py")
+    options = next(b for b in app.selectbox if b.label == "Vision model").options
+    assert options[0] == "qwen3-vl:2b"
+    assert {o.removesuffix(" (not installed)") for o in options} == set(config.SUGGESTED_MODELS)
+
+
+def test_nothing_has_to_be_chosen_to_look_for():
+    app = page("views/new_analysis.py")
+    assert app.multiselect[0].value == []
+    assert not any("look for" in c.value.lower() for c in app.caption)
+
+
+def test_live_view_escapes_model_text(analysis):
+    from ui.scan_view import found_html, frames_html
+
+    repo, analysis_id = analysis
+    findings = [replace(f, description="<b>x</b>") for f in repo.list_findings(analysis_id)]
+    assert "<b>x</b>" not in found_html(findings)
+    assert "cg-beam" in frames_html((b"a", b"b"), "take & one") and "take &amp; one" in frames_html((b"a", b"b"), "take & one")

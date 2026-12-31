@@ -119,3 +119,12 @@ def test_timeout_is_not_retried(server):
     with pytest.raises(InferenceTimeoutError):
         compare(server, timeout_sec=0.2, max_retries=3)
     assert server["chats"] == 1
+
+
+def test_suggestions_are_cleaned(server):
+    server["replies"] = ['{"items": ["blue bottle", "Blue Bottle", "glasses"]}']
+    comparer = OllamaComparer(server["host"], "eyes:2b")
+    assert comparer.suggest_focus(b"a") == ["Blue bottle", "Glasses"]
+    server["replies"] = ["oops"]
+    with pytest.raises(InferenceError):
+        comparer.suggest_focus(b"a")

@@ -2,16 +2,25 @@
 
 from __future__ import annotations
 
+import io
+import json
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Sequence
+from typing import Iterator, Sequence
 
 import httpx
 import ollama
+from PIL import Image
 
-from ai.prompts import build_comparison_prompt
-from ai.schemas import ContinuityIssue, ModelOutput, ModelResponseError, parse_model_response
+from ai.prompts import SUGGESTION_PROMPT, build_comparison_prompt
+from ai.schemas import (
+    ContinuityIssue,
+    ModelResponseError,
+    clean_labels,
+    parse_model_response,
+    response_schema,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +86,18 @@ def is_model_installed(model: str, status: OllamaStatus) -> bool:
     return _canonical(model) in {_canonical(m) for m in status.vision_models}
 
 
+def pull_model(host: str, model: str) -> Iterator[tuple[float, str]]:
+    """Download a model through Ollama, yielding (fraction of the current file, status)."""
+    try:
+        # No overall timeout: a large download can take a long time on a slow connection.
+        for update in ollama.Client(host=host, timeout=None).pull(model, stream=True):
+            yield (update.completed or 0) / (update.total or 1), update.status or ""
+    except (ConnectionError, httpx.HTTPError) as exc:
+        raise OllamaUnavailableError(f"Lost the connection to Ollama at {host}.") from exc
+    except ollama.ResponseError as exc:
+        raise InferenceError(f"{model} could not be downloaded: {exc.error}") from exc
+
+
 class OllamaComparer:
     """Compares two JPEG frames with a local vision model."""
 
@@ -91,14 +112,16 @@ class OllamaComparer:
         # qwen3-vl can "think" until its context is full and never answer, even with think=False.
         # Starting its reply just after the thinking section makes it answer directly.
         self._skip_thinking = family.startswith("qwen3-vl")
+        # Qwen2.5-VL answers in image pixels instead of a 0-1000 scale.
+        self._pixel_boxes = family.startswith("qwen2.5")
         self._client = ollama.Client(host=host, timeout=timeout_sec)
 
     def compare(
-        self, reference_jpeg: bytes, comparison_jpeg: bytes, categories: Sequence[str]
+        self, reference_jpeg: bytes, comparison_jpeg: bytes, focus: Sequence[str] = ()
     ) -> ContinuityIssue:
         for attempt in range(self.max_retries + 1):
             try:
-                return self._compare_once(reference_jpeg, comparison_jpeg, categories)
+                return self._compare_once(reference_jpeg, comparison_jpeg, focus)
             except (FatalInferenceError, InferenceTimeoutError):
                 raise  # Repeating the same slow request would only double the wait.
             except InferenceError as exc:
@@ -108,21 +131,40 @@ class OllamaComparer:
                 time.sleep(min(2**attempt, 8))
         raise AssertionError("unreachable")
 
-    def _compare_once(self, reference: bytes, comparison: bytes, categories: Sequence[str]) -> ContinuityIssue:
-        messages = [
-            {
-                "role": "user",
-                "content": build_comparison_prompt(categories, self._x_first),
-                "images": [reference, comparison],
-            }
-        ]
+    def suggest_focus(self, frame_jpeg: bytes) -> list[str]:
+        """Name things in this frame that are worth watching between takes."""
+        schema = {
+            "type": "object",
+            "properties": {"items": {"type": "array", "items": {"type": "string"}, "maxItems": 8}},
+            "required": ["items"],
+        }
+        try:
+            items = json.loads(self._chat(SUGGESTION_PROMPT, [frame_jpeg], schema))["items"]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise InferenceError("The model did not return a usable list. Try again.") from exc
+        return clean_labels(items if isinstance(items, list) else [])[:8]
+
+    def _compare_once(self, reference: bytes, comparison: bytes, focus: Sequence[str]) -> ContinuityIssue:
+        prompt = build_comparison_prompt(focus, self._x_first, self._pixel_boxes)
+        reply = self._chat(prompt, [reference, comparison], response_schema(focus))
+        pixel_size = None
+        if self._pixel_boxes:
+            with Image.open(io.BytesIO(comparison)) as image:
+                pixel_size = image.size
+        try:
+            return parse_model_response(reply, focus, self._x_first, pixel_size)
+        except ModelResponseError as exc:
+            raise InferenceError(str(exc)) from exc
+
+    def _chat(self, prompt: str, images: list[bytes], schema: dict) -> str:
+        messages = [{"role": "user", "content": prompt, "images": images}]
         if self._skip_thinking:
             messages.append({"role": "assistant", "content": "</think>\n\n"})
         try:
             response = self._client.chat(
                 model=self.model,
                 messages=messages,
-                format=ModelOutput.model_json_schema(),
+                format=schema,
                 options={"temperature": 0.1, "num_predict": _MAX_OUTPUT_TOKENS},
             )
         except httpx.TimeoutException as exc:
@@ -140,8 +182,4 @@ class OllamaComparer:
                     f"{self.model} is not installed. Run: ollama pull {self.model}"
                 ) from exc
             raise InferenceError(f"Ollama returned an error: {exc.error}") from exc
-
-        try:
-            return parse_model_response(response.message.content or "", self._x_first)
-        except ModelResponseError as exc:
-            raise InferenceError(str(exc)) from exc
+        return response.message.content or ""

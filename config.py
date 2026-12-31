@@ -15,7 +15,13 @@ APP_VERSION = "2.0.0"
 ROOT_DIR = Path(__file__).resolve().parent
 
 SUPPORTED_EXTENSIONS = ("mp4", "mov", "avi", "mkv")
-SUGGESTED_MODELS = ("qwen3-vl:2b", "qwen3-vl:4b", "gemma3:4b")
+# Vision models offered even when not installed yet, with approximate download sizes.
+SUGGESTED_MODELS = {
+    "gemma3:4b": "3.3 GB",
+    "qwen3-vl:2b": "1.9 GB",
+    "qwen3-vl:4b": "3.3 GB",
+    "qwen2.5vl:3b": "3.2 GB",
+}
 
 logger = logging.getLogger(__name__)
 

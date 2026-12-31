@@ -5,7 +5,7 @@ from pydantic import ValidationError
 
 import config
 from ai.ollama_client import is_model_installed
-from ui.components import format_size, page_header
+from ui.components import format_size, model_download, model_label, model_options, page_header
 from ui.state import ollama_status, repository
 
 settings = config.load_settings()
@@ -33,12 +33,12 @@ with st.container(border=True):
         left, right = st.columns(2, gap="large")
         with left:
             host = st.text_input("Server address", settings.ollama_host)
-            models = list(dict.fromkeys([*status.vision_models, settings.model_name, *config.SUGGESTED_MODELS]))
+            models = model_options(status, settings.model_name)
             model = st.selectbox(
                 "Default model",
                 models,
                 index=models.index(settings.model_name),
-                format_func=lambda m: m if is_model_installed(m, status) else f"{m} (not installed)",
+                format_func=lambda m: model_label(m, status),
             )
             timeout = st.number_input("Give up on a frame pair after (seconds)", 15, 900, settings.timeout_sec, 15)
             retries = st.number_input(
@@ -73,6 +73,7 @@ with st.container(border=True):
                 config.save_settings(updated)
                 st.toast("Settings saved")
                 st.rerun()
+    model_download(settings.model_name, settings.ollama_host, status)
     if not settings.is_local_host:
         st.warning("This server is not on your computer. Frames from your footage will be sent to it.")
 

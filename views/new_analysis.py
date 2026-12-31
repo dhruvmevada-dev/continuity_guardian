@@ -10,15 +10,22 @@ from pathlib import Path
 import streamlit as st
 
 import config
-from ai.ollama_client import OllamaComparer, is_model_installed
+from ai.ollama_client import InferenceError, OllamaComparer, is_model_installed
 from ai.prompts import PROMPT_VERSION
-from ai.schemas import SELECTABLE_CATEGORIES
+from ai.schemas import COMMON_FOCUS, clean_labels
 from core.analyzer import AnalysisOptions, ClipInput
 from core.frame_alignment import align_timestamps
 from core.jobs import ScanInProgressError
-from core.video_loader import VideoMetadata, VideoReader, VideoValidationError, format_timestamp
+from core.video_loader import VideoMetadata, VideoReader, VideoValidationError, encode_jpeg, format_timestamp
 from storage.repository import ClipRecord
-from ui.components import escape_markdown, format_size, page_header
+from ui.components import (
+    escape_markdown,
+    format_size,
+    model_download,
+    model_label,
+    model_options,
+    page_header,
+)
 from ui.state import jobs, ollama_status, open_analysis, repository
 
 LARGE_SCAN_PAIRS = 100
@@ -31,6 +38,12 @@ def write_upload(upload, path: Path) -> None:
     upload.seek(0)
 
 
+def _middle_frame(reader: VideoReader):
+    """More telling than the first frame, which is often black or a slate."""
+    frame = reader.read_at(reader.metadata.duration_sec / 2)
+    return frame if frame is not None else reader.read_at(0)
+
+
 def inspect(upload) -> tuple[VideoMetadata | None, object, str]:
     """Metadata, thumbnail and error for an upload. Decoded once per uploaded file."""
     cache = st.session_state.setdefault("inspected", {})
@@ -40,7 +53,7 @@ def inspect(upload) -> tuple[VideoMetadata | None, object, str]:
             write_upload(upload, path)
             try:
                 with VideoReader(path, upload.name, max_width=640) as reader:
-                    cache[upload.file_id] = (reader.metadata, reader.read_at(0), "")
+                    cache[upload.file_id] = (reader.metadata, _middle_frame(reader), "")
             except VideoValidationError as exc:
                 cache[upload.file_id] = (None, None, str(exc))
     return cache[upload.file_id]
@@ -76,6 +89,44 @@ def show_clip(upload, with_offset: bool) -> float:
             with st.expander("Play clip"):
                 st.video(upload)
     return offset
+
+
+def choose_focus(reference, model: str, model_ready: bool, settings) -> list[str]:
+    """Optional list of things to look for: typed, picked, or suggested from the reference take."""
+    thumbnail = inspect(reference)[1] if reference else None
+    clip_id = reference.file_id if reference else "none"
+    key = f"focus_{clip_id}"
+    suggestions = st.session_state.setdefault("suggestions", {})
+
+    field, action = st.columns([3, 1], vertical_alignment="bottom")
+    # The button runs before the field is drawn, because a drawn field cannot be changed.
+    if action.button(
+        "Suggest from video",
+        icon=":material/auto_awesome:",
+        width="stretch",
+        disabled=thumbnail is None or not model_ready or jobs().active is not None,
+        help="The model looks at the reference take and lists things that could change.",
+    ):
+        comparer = OllamaComparer(settings.ollama_host, model, settings.timeout_sec, settings.max_retries)
+        try:
+            with st.spinner("Looking at the reference take. This can take a minute."):
+                found = comparer.suggest_focus(encode_jpeg(thumbnail))
+        except InferenceError as exc:
+            st.error(escape_markdown(str(exc)))
+        else:
+            suggestions[clip_id] = found
+            st.session_state[key] = found
+            if not found:
+                st.info("The model had no suggestions for this take.")
+    chosen = field.multiselect(
+        "Look for (optional)",
+        clean_labels([*suggestions.get(clip_id, []), *COMMON_FOCUS]),
+        key=key,
+        accept_new_options=True,
+        placeholder="Anything that changes. Type to add your own, such as red mug",
+        help="Leave this empty to check for any change. Add items to report only those.",
+    )
+    return clean_labels(chosen)
 
 
 def unique_names(names: list[str]) -> list[str]:
@@ -148,10 +199,16 @@ st.subheader("Settings", anchor=False)
 with st.container(border=True):
     first, second, third = st.columns(3, gap="medium")
     name = first.text_input("Analysis name", placeholder="Scene 12, kitchen", max_chars=80)
-    models = list(status.vision_models) or [settings.model_name]
+    models = model_options(status, settings.model_name)
     model = second.selectbox(
-        "Vision model", models, index=models.index(settings.model_name) if settings.model_name in models else 0
+        "Vision model",
+        models,
+        index=models.index(settings.model_name),
+        format_func=lambda m: model_label(m, status),
     )
+    model_ready = is_model_installed(model, status)
+    with second:
+        model_download(model, settings.ollama_host, status)
     interval = third.slider(
         "Check a frame every (seconds)",
         0.5,
@@ -160,9 +217,7 @@ with st.container(border=True):
         0.5,
         help="Shorter intervals catch brief errors but take longer.",
     )
-    categories = st.pills(
-        "Look for", SELECTABLE_CATEGORIES, selection_mode="multi", default=SELECTABLE_CATEGORIES
-    )
+    focus = choose_focus(reference, model, model_ready, settings)
     with st.expander("Advanced"):
         skip_unchanged = st.toggle(
             "Skip frame pairs that look the same",
@@ -184,12 +239,10 @@ if not comparisons:
 uploads_ok = all(inspect(u)[0] for u in [reference, *comparisons] if u)
 if not uploads_ok:
     problems.append("Remove or replace the files that could not be read.")
-if not categories:
-    problems.append("Choose at least one thing to look for.")
 if not status.connected:
     problems.append(f"{status.message} Start Ollama, then check the connection again.")
-elif not is_model_installed(model, status):
-    problems.append(f"No vision model is installed. Run: ollama pull {model}")
+elif not model_ready:
+    problems.append(f"Download {model} or choose an installed model.")
 if jobs().active:
     problems.append("Another analysis is running. Wait for it to finish or stop it in the Workspace.")
 
@@ -224,8 +277,7 @@ with info_column:
         st.caption(f"Up to {pair_count} frame pair{'s' if pair_count != 1 else ''} to compare.")
 
 if start:
-    chosen = tuple(c for c in SELECTABLE_CATEGORIES if c in categories)
-    options = AnalysisOptions(interval, settings.max_width, chosen, skip_unchanged, verify_nearby)
+    options = AnalysisOptions(interval, settings.max_width, tuple(focus), skip_unchanged, verify_nearby)
     try:
         new_id = start_scan(
             name.strip() or Path(reference.name).stem, reference, comparisons, offsets, options, model, settings

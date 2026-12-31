@@ -27,13 +27,18 @@ def text_similarity(a: str, b: str) -> float:
     return len(words_a & words_b) / len(words_a | words_b) if words_a and words_b else 0.0
 
 
+def is_similar(a, b) -> bool:
+    """Whether two reports describe the same change, using category, place and wording."""
+    overlap = box_overlap(a.box_2d, b.box_2d)
+    similarity = text_similarity(a.description, b.description)
+    if a.category.lower() == b.category.lower():
+        return overlap >= 0.3 or similarity >= 0.6
+    # Labels are free text, so one object may be "Bottle" once and "Prop" later. Ask for more proof.
+    return overlap >= 0.5 and similarity >= 0.3
+
+
 def is_same_issue(earlier, later, max_gap_sec: float) -> bool:
     """Both arguments are ``core.analyzer.Finding`` objects from one clip, in time order."""
-    if earlier.category != later.category:
-        return False
     if later.comp_sec - earlier.last_comp_sec > max_gap_sec + 1e-6:
         return False
-    return (
-        box_overlap(earlier.box_2d, later.box_2d) >= 0.3
-        or text_similarity(earlier.description, later.description) >= 0.6
-    )
+    return is_similar(earlier, later)

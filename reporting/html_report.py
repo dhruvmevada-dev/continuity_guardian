@@ -97,7 +97,7 @@ def build_html(
         "Model": f"{analysis.model_name}, prompt version {analysis.prompt_version}",
         "Settings": (
             f"every {options.get('interval_sec')} s, {options.get('max_width')} px, "
-            f"checking {', '.join(options.get('categories', []))}, "
+            f"looking for {', '.join(options.get('categories') or ['anything'])}, "
             f"skip unchanged {'on' if options.get('skip_unchanged') else 'off'}, "
             f"double-check {'on' if options.get('verify_nearby') else 'off'}"
         ),
