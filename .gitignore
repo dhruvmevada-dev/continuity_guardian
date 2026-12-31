@@ -33,3 +33,9 @@ Thumbs.db
 *.log
 tmp/
 temp/
+
+# Local analyses, evidence and settings
+/data/
+
+# Test caches
+.pytest_cache/

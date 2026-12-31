@@ -1,0 +1,27 @@
+[server]
+maxUploadSize = 2048
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"
+
+[theme]
+base = "dark"
+primaryColor = "#5B8DEF"
+backgroundColor = "#0B0F14"
+secondaryBackgroundColor = "#121923"
+textColor = "#E8EDF3"
+borderColor = "#263241"
+dataframeBorderColor = "#263241"
+dataframeHeaderBackgroundColor = "#121923"
+baseRadius = "8px"
+baseFontSize = 15
+headingFontSizes = ["1.75rem", "1.25rem", "1.05rem"]
+headingFontWeights = [600, 600, 600]
+redColor = "#E5534B"
+orangeColor = "#D9A13B"
+greenColor = "#57AB7A"
+blueColor = "#5B8DEF"
+grayColor = "#98A5B3"

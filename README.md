@@ -1,64 +1,82 @@
-# 🎬 Continuity Guardian (Local Apple Silicon MVP)
+# Continuity Guardian
 
-An offline, local-first AI continuity verification tool built for film script supervisors and editors. It compares a **Master Reference Take** against one or more **Comparison Takes** to catch prop movements, wardrobe changes, and scene anomalies—reporting **which clip** failed, the **exact timestamp**, **what changed**, and a **bounding-box highlight**.
+A local-first continuity checker for script supervisors and editors. It compares a **reference take** with one or more **comparison takes** and lists possible continuity errors, each with a timestamp, a side-by-side view and a suggested fix.
 
----
+Frames are analysed by a vision model running in [Ollama](https://ollama.com) on your own computer. Findings are suggestions and need human review.
 
-## 📁 Folder Structure
+## Setup
 
-```text
-continuity_guardian/
-├── app.py               # Streamlit web UI (video uploaders, side-by-side viewer, CSV report)
-├── analyzer.py          # OpenCV keyframe sampler + local Ollama Qwen3-VL vision comparison engine
-├── requirements.txt     # Python dependencies
-├── README.md            # Setup, architecture, and run instructions
-└── sample_clips/        # Place your short demo .mp4/.mov clips here
-```
+You need Python 3.11 or newer and Ollama.
 
----
-
-## 🧠 What It Does & How It Works
-
-1. **Timestamped Keyframe Sampling (`analyzer.py` — OpenCV):**
-   - Extracts frames at a configurable interval (default: every `2.0` seconds) from the Master Reference clip and each Comparison clip.
-   - Resizes frames to `720px` width so inference stays fast and fits comfortably inside an **8GB M1 Mac mini's** unified memory.
-   - Runs a fast pixel-difference filter to skip identical frames before invoking the AI model.
-2. **Local Vision-Language Reasoning (`analyzer.py` — Ollama + `qwen3-vl:2b`):**
-   - Sends each differing `(Reference Frame, Comparison Frame)` pair to your local Ollama server (`localhost:11434`).
-   - Enforces a **Pydantic JSON Schema** so the model reliably returns structured fields: `has_error`, `category` (`Prop`, `Wardrobe`, `Posture`, `Lighting`), `severity` (`Critical`, `Minor`), `description`, `recommended_fix`, and normalized `box_2d` coordinates (`0–1000`).
-3. **Visual Bounding Boxes & Exportable Report (`app.py` — Streamlit + Pillow):**
-   - Draws color-coded bounding boxes (`Red` = Critical, `Amber` = Minor) onto the flagged comparison frames.
-   - Displays a side-by-side visual comparison, a filterable Continuity Log table, and a one-click **CSV download** button.
-
----
-
-## 🚀 Setup & Run Instructions (M1 Mac mini — 8GB RAM)
-
-### Step 1: Install Ollama & Pull the Vision Model
-1. Download and install **Ollama for macOS** from [ollama.com](https://ollama.com) (or run `brew install ollama`).
-2. Launch the **Ollama** app so the background server runs on `http://localhost:11434`.
-3. Open Terminal and pull the lightweight `qwen3-vl:2b` (~1.9 GB) vision model:
-   ```bash
-   ollama pull qwen3-vl:2b
-   ```
-
-### Step 2: Set Up Python Environment
-Open Terminal inside the `continuity_guardian/` folder and run:
 ```bash
+ollama pull qwen3-vl:2b          # about 1.9 GB; suits an 8 GB machine
+
 python3 -m venv venv
-source venv/bin/activate
+source venv/bin/activate         # Windows: venv\Scripts\activate
 pip install -r requirements.txt
-```
-
-### Step 3: Run the App
-```bash
 streamlit run app.py
 ```
-Your browser will open automatically at `http://localhost:8501`.
 
----
+The app opens at `http://localhost:8501`.
 
-## 🎥 Recording a Great Hackathon Demo
-1. Record **Clip 1 (Master Take — 10 seconds)**: Sit at a desk with a water bottle on the left, a closed laptop, and wearing glasses.
-2. Record **Clip 2 (Comparison Take — 10 seconds)**: Move the water bottle to the right, open the laptop, and take off the glasses.
-3. Upload Clip 1 as the **Master Reference Clip** and Clip 2 as the **Comparison Take Clip**, then click **Scan Clips for Continuity Errors**.
+## Using it
+
+1. **New analysis:** add the reference and comparison takes. If the action starts later in a comparison take, enter that delay as its sync offset (negative if it starts earlier).
+2. **Workspace:** follow the scan, then filter the findings and confirm, dismiss or annotate each one. The scan carries on if you change page. If you stop it, the findings so far are kept.
+3. **Reports:** reopen, export or delete past analyses. Exports are CSV and a self-contained HTML report, which you can print to PDF.
+4. **Settings:** choose the Ollama address, default model, image size and timeout.
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[Uploaded takes] --> B[Validate video]
+    B --> C[Pair frames by timestamp and offset]
+    C --> D{Any visible change?}
+    D -- no --> E[Skip]
+    D -- yes --> F[Local vision model]
+    F --> G[Check the reply]
+    G --> H[Group repeats]
+    H --> I[(SQLite and evidence images)]
+    I --> J[Workspace and reports]
+```
+
+- **Timing:** frames are paired by time, not by position, so takes can differ in length and frame rate. Footage without a matching reference moment is reported as not checked.
+- **Skipping:** a pair is skipped only if no small area of the picture has changed.
+- **Model replies:** unknown categories, unknown severities and invalid boxes are corrected or dropped, and the finding says so.
+- **Failures:** one failed frame pair does not end the scan. The analysis is marked Incomplete rather than clean.
+
+| Folder | Purpose |
+|---|---|
+| `app.py`, `views/`, `ui/` | Streamlit entry point, pages and shared UI |
+| `core/` | Video reading, alignment, filtering, grouping, scan orchestration |
+| `ai/` | Ollama client, versioned prompt, reply validation |
+| `storage/` | SQLite database and evidence files |
+| `reporting/` | CSV and HTML exports |
+| `evaluation/` | Labelled synthetic clips and scoring script |
+| `tests/` | Automated tests; Ollama is not needed |
+
+The page folder is called `views/` because Streamlit handles a folder named `pages/` specially and can open those files without the app's navigation.
+
+## Your data
+
+Everything is kept in `data/`, which Git ignores. Set `CONTINUITY_DATA_DIR` to use another folder. Uploaded videos are deleted when a scan ends. Findings and evidence images stay until you delete the analysis. Run only one copy of the app per data folder.
+
+If you change the Ollama address to another computer, frames are sent there. Settings shows a warning when that is the case.
+
+## Development
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+python -m evaluation.run                                                      # filter only
+python -m evaluation.run --model qwen3-vl:2b --output evaluation/REPORT.md    # also scores the model
+```
+
+The latest results are in [evaluation/REPORT.md](evaluation/REPORT.md).
+
+## Known limits
+
+- Small local models miss changes and sometimes report ones that are not there.
+- Sync offsets are entered by hand. Moving-camera shots are hard to compare.
+- Phone clips with a variable frame rate can drift slightly out of sync. Convert them to a constant frame rate first.
